@@ -263,3 +263,4 @@ def block_bootstrap_ic(df_test, y_true, y_pred, metric_fn, taille_bloc=7, n_boot
 
     return float(np.percentile(scores, 2.5)), float(np.percentile(scores, 97.5))
 
+
