@@ -37,7 +37,11 @@ JEU_ROBUSTE = [c for c in CANDIDATES_28 if c not in ["ndwi", "biomasse_log"]]
 JEU_SANS_BIOMASSE = [c for c in CANDIDATES_28 if c != "biomasse_log"]
 
 def charger_donnees(chemin_csv="data/base_ble.csv"):
-    df = pd.read_csv(chemin_csv, sep=";", decimal=",")
+    df = pd.read_csv(chemin_csv, sep=";", decimal=",", encoding="latin1")
+    col_ec = [c for c in df.columns if c.startswith("ec")][0]
+    if col_ec != "ec (?s/cm)":
+        df = df.rename(columns={col_ec: "ec (?s/cm)"})
+
     df["date"] = pd.to_datetime(df["date"])
     df["variete_clean"] = df["variete"].str.replace(r"\d+$", "", regex=True)
     df["serie_id"] = df["site"].astype(str) + "_" + df["variete"].astype(str)
@@ -250,6 +254,3 @@ def block_bootstrap_ic(df_test, y_true, y_pred, metric_fn, taille_bloc=7, n_boot
             n_s = len(idx_s)
             if n_s <= taille_bloc:
                 boot_idx.extend(rng.choice(idx_s, size=n_s, replace=True))
-            else:
-                blocs = [idx_s[i : i + taille_bloc] for i in range(n_s - taille_bloc + 1)]
-                n_tirages = int(np.ceil(n_s / taille_bloc))
