@@ -250,7 +250,7 @@ def block_bootstrap_ic(df_test, y_true, y_pred, metric_fn, taille_bloc=7, n_boot
 
     for _ in range(n_boot):
         boot_idx = []
-                for idx_s in series_indices:
+        for idx_s in series_indices:
             n_s = len(idx_s)
             if n_s <= taille_bloc:
                 boot_idx.extend(rng.choice(idx_s, size=n_s, replace=True))
