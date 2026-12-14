@@ -250,15 +250,16 @@ def block_bootstrap_ic(df_test, y_true, y_pred, metric_fn, taille_bloc=7, n_boot
 
     for _ in range(n_boot):
         boot_idx = []
-        for idx_s in series_indices:
+                for idx_s in series_indices:
             n_s = len(idx_s)
             if n_s <= taille_bloc:
                 boot_idx.extend(rng.choice(idx_s, size=n_s, replace=True))
             else:
-                                 blocs = [idx_s[i : i + taille_bloc] for i in range(n_s - taille_bloc + 1)]
+                blocs = [idx_s[i : i + taille_bloc] for i in range(n_s - taille_bloc + 1)]
                 n_tirages = int(np.ceil(n_s / taille_bloc))
                 choisis = rng.choice(len(blocs), size=n_tirages, replace=True)
                 boot_idx.extend(np.concatenate([blocs[b] for b in choisis])[:n_s])
         scores.append(metric_fn(y_true[boot_idx], y_pred[boot_idx]))
 
     return float(np.percentile(scores, 2.5)), float(np.percentile(scores, 97.5))
+
