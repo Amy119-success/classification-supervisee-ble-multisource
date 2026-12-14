@@ -159,11 +159,11 @@ def grilles_hyperparametres():
     return {
         "RF": (
             RandomForestClassifier(n_estimators=200, random_state=RANDOM_STATE),
-            {"max_depth": [3, None], "min_samples_leaf":}
+            {"max_depth": [3, None], "min_samples_leaf": list((1, 10))}
         ),
         "XGBoost": (
             XGBClassifier(n_estimators=100, random_state=RANDOM_STATE, eval_metric="logloss"),
-            {"max_depth":, "learning_rate": [0.03, 0.1]}
+            {"max_depth": list((2, 3)), "learning_rate": [0.03, 0.1]}
         ),
         "SVM": (
             SVC(kernel="rbf", probability=True, random_state=RANDOM_STATE),
@@ -253,4 +253,3 @@ def block_bootstrap_ic(df_test, y_true, y_pred, metric_fn, taille_bloc=7, n_boot
             else:
                 blocs = [idx_s[i : i + taille_bloc] for i in range(n_s - taille_bloc + 1)]
                 n_tirages = int(np.ceil(n_s / taille_bloc))
-                choisis = rng.choice(len(blocs), size=n_tirages, replace=True)
