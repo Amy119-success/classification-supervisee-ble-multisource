@@ -64,10 +64,10 @@ def charger_donnees(chemin_csv="data/base_ble.csv"):
     return df, le_bin, le_multi
 
 class TukeyEtSelection(BaseEstimator, TransformerMixin):
-    def __init__(self, selection=True, y_joint=None, seuil_rho=0.90, seuil_vif=10.0, alpha=0.05):
+    def __init__(self, selection=True, y_joint=None, seuil_tau=0.80, seuil_vif=10.0, alpha=0.05):
         self.selection = selection
         self.y_joint = y_joint
-        self.seuil_rho = seuil_rho
+        self.seuil_tau = seuil_tau
         self.seuil_vif = seuil_vif
         self.alpha = alpha
 
@@ -112,10 +112,10 @@ class TukeyEtSelection(BaseEstimator, TransformerMixin):
             retenues = [min(p_min, key=p_min.get)]
 
         retenues = sorted(retenues, key=lambda c: p_min[c])
-        corr_mat = X_clip[retenues].corr().abs()
+        corr_mat = X_clip[retenues].corr(method="kendall").abs()
         non_redondantes = []
         for col in retenues:
-            if all(corr_mat.loc[col, kept] < self.seuil_rho for kept in non_redondantes):
+            if all(corr_mat.loc[col, kept] < self.seuil_tau for kept in non_redondantes):
                 non_redondantes.append(col)
 
         cols_vif = list(non_redondantes)
@@ -255,6 +255,7 @@ def block_bootstrap_ic(df_test, y_true, y_pred, metric_fn, taille_bloc=7, n_boot
             if n_s <= taille_bloc:
                 boot_idx.extend(rng.choice(idx_s, size=n_s, replace=True))
             else:
+
                 blocs = [idx_s[i : i + taille_bloc] for i in range(n_s - taille_bloc + 1)]
                 n_tirages = int(np.ceil(n_s / taille_bloc))
                 choisis = rng.choice(len(blocs), size=n_tirages, replace=True)
