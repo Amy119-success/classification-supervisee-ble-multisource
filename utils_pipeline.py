@@ -25,7 +25,7 @@ os.makedirs("resultats", exist_ok=True)
 
 
 # Variables regroupées par famille.
-# biomasse_log n'est pas incluse dans les prédicteurs par défaut.
+# biomasse_log, latitude et longitude ne sont pas des prédicteurs par défaut.
 FAMILLES = {
     "optique": ["ndvi", "ndre", "savi", "cire", "ndwi", "lai", "fapar"],
     "radar": ["vv", "vh", "rvi", "ssm"],
@@ -52,17 +52,25 @@ FAMILLES = {
     ],
 }
 
-# Jeu par défaut sans biomasse et sans les mesures de sol fixes.
-CANDIDATES_27 = (
+# Jeu par défaut : optique + radar + sol dynamique + climat = 21 variables.
+CANDIDATES_DEFAUT = (
     FAMILLES["optique"]
     + FAMILLES["radar"]
     + FAMILLES["sol_dynamique"]
     + FAMILLES["climat"]
 )
 
+# Jeu avec le sol complet : 7 + 4 + 8 + 8 = 27 variables.
+CANDIDATES_SOL_COMPLET = (
+    FAMILLES["optique"]
+    + FAMILLES["radar"]
+    + FAMILLES["sol"]
+    + FAMILLES["climat"]
+)
+
 JEU_ROBUSTE = [
     colonne
-    for colonne in CANDIDATES_27
+    for colonne in CANDIDATES_DEFAUT
     if colonne not in ["ndwi", "lai", "fapar"]
 ]
 
@@ -85,41 +93,29 @@ def charger_donnees(chemin_csv="data/base_ble.csv"):
     df["variete_clean"] = df["variete"].astype(str).str.replace(
         r"\d+$", "", regex=True
     )
-    df["serie_id"] = (
-        df["site"].astype(str) + "_" + df["variete"].astype(str)
-    )
+    df["serie_id"] = df["site"].astype(str) + "_" + df["variete"].astype(str)
 
     df = df.sort_values(["serie_id", "date"]).reset_index(drop=True)
 
-    # Interpolation vers l'avant seulement.
-    # Les valeurs manquantes au début des séries restent manquantes.
+    # Remplissage strictement causal : on propage la dernière valeur connue
+    # vers l'avant. Aucune valeur future n'est utilisée.
     cols_radar = ["vv", "vh", "rvi", "ssm"]
     cols_radar_presentes = [c for c in cols_radar if c in df.columns]
 
     if cols_radar_presentes:
-        df[cols_radar_presentes] = (
-            df.groupby("serie_id")[cols_radar_presentes]
-            .transform(
-                lambda serie: serie.interpolate(
-                    method="linear",
-                    limit_direction="forward",
-                )
-            )
-        )
+        df[cols_radar_presentes] = df.groupby("serie_id")[
+            cols_radar_presentes
+        ].ffill()
 
     # Variable conservée pour les analyses séparées seulement.
     if "biomasse_cum" in df.columns:
-        df["biomasse_log"] = np.log1p(
-            df["biomasse_cum"].clip(lower=0)
-        )
+        df["biomasse_log"] = np.log1p(df["biomasse_cum"].clip(lower=0))
 
     le_bin = LabelEncoder()
     df["y_bin"] = le_bin.fit_transform(df["type_ble"].astype(str))
 
     le_multi = LabelEncoder()
-    df["y_multi"] = le_multi.fit_transform(
-        df["variete_clean"].astype(str)
-    )
+    df["y_multi"] = le_multi.fit_transform(df["variete_clean"].astype(str))
 
     return df, le_bin, le_multi
 
@@ -129,15 +125,36 @@ def verifier_colonnes(df, colonnes):
     absentes = [c for c in colonnes if c not in df.columns]
     if absentes:
         raise ValueError(
-            "Colonnes prédictives absentes du fichier : "
-            + ", ".join(absentes)
+            "Colonnes prédictives absentes du fichier : " + ", ".join(absentes)
         )
 
 
-class TukeyEtSelection(BaseEstimator, TransformerMixin):
-    """Écrêtage des valeurs extrêmes et sélection de variables."""
+def _p_value(groupes):
+    """p-value d'un test de rangs ; renvoie 1.0 si le test n'est pas calculable
+    (groupe vide, colonne constante, etc.)."""
+    groupes = [g for g in groupes if len(g) > 0]
+    if len(groupes) < 2:
+        return 1.0
+    try:
+        if len(groupes) == 2:
+            p = mannwhitneyu(
+                groupes[0], groupes[1], alternative="two-sided"
+            )[1]
+        else:
+            p = kruskal(*groupes)[1]
+    except ValueError:
+        return 1.0
+    return 1.0 if not np.isfinite(p) else float(p)
 
-    def _init_(
+
+class TukeyEtSelection(BaseEstimator, TransformerMixin):
+    """Écrêtage des valeurs extrêmes (Tukey) et sélection de variables.
+
+    Les p-values servent de filtre de sélection, pas de tests inférentiels :
+    les observations d'une même série ne sont pas indépendantes.
+    """
+
+    def __init__(
         self,
         selection=True,
         y_joint=None,
@@ -163,15 +180,13 @@ class TukeyEtSelection(BaseEstimator, TransformerMixin):
         self.upper_ = q3 + 1.5 * iqr
         X_clip = X_df.clip(self.lower_, self.upper_, axis=1)
 
-        if not self.selection:
+        if not self.selection or not self.cols_init_:
             self.selected_cols_ = self.cols_init_
             return self
 
-        if not self.cols_init_:
-            self.selected_cols_ = []
-            return self
-
-        seuil_bonf = self.alpha / len(self.cols_init_)
+        # Bonferroni : deux tests par variable si y_joint, un seul sinon.
+        n_tests_par_variable = 2 if self.y_joint is not None else 1
+        seuil_bonf = self.alpha / (n_tests_par_variable * len(self.cols_init_))
         p_values = {}
 
         for colonne in self.cols_init_:
@@ -179,60 +194,20 @@ class TukeyEtSelection(BaseEstimator, TransformerMixin):
 
             if self.y_joint is not None:
                 y_bin, y_multi = self.y_joint
-
-                groupes_bin = [
-                    valeurs[y_bin == classe]
-                    for classe in np.unique(y_bin)
-                ]
-                groupes_multi = [
-                    valeurs[y_multi == classe]
-                    for classe in np.unique(y_multi)
-                ]
-
-                if len(groupes_bin) == 2:
-                    _, p_bin = mannwhitneyu(
-                        groupes_bin[0],
-                        groupes_bin[1],
-                        alternative="two-sided",
-                    )
-                elif len(groupes_bin) > 2:
-                    _, p_bin = kruskal(*groupes_bin)
-                else:
-                    p_bin = 1.0
-
-                if len(groupes_multi) > 1:
-                    _, p_multi = kruskal(*groupes_multi)
-                else:
-                    p_multi = 1.0
-
+                p_bin = _p_value(
+                    [valeurs[y_bin == c] for c in np.unique(y_bin)]
+                )
+                p_multi = _p_value(
+                    [valeurs[y_multi == c] for c in np.unique(y_multi)]
+                )
                 p_values[colonne] = min(p_bin, p_multi)
-
             else:
-                classes = np.unique(y)
-                groupes = [
-                    valeurs[y == classe]
-                    for classe in classes
-                ]
+                y_arr = np.asarray(y)
+                p_values[colonne] = _p_value(
+                    [valeurs[y_arr == c] for c in np.unique(y_arr)]
+                )
 
-                if len(classes) == 2:
-                    _, p_value = mannwhitneyu(
-                        groupes[0],
-                        groupes[1],
-                        alternative="two-sided",
-                    )
-                elif len(groupes) > 1:
-                    _, p_value = kruskal(*groupes)
-                else:
-                    p_value = 1.0
-
-                p_values[colonne] = p_value
-
-        retenues = [
-            colonne
-            for colonne, p_value in p_values.items()
-            if p_value < seuil_bonf
-        ]
-
+        retenues = [c for c, p in p_values.items() if p < seuil_bonf]
         if not retenues:
             retenues = [min(p_values, key=p_values.get)]
 
@@ -254,12 +229,10 @@ class TukeyEtSelection(BaseEstimator, TransformerMixin):
             matrice_constante = np.column_stack(
                 [np.ones(len(matrice)), matrice]
             )
-
             vifs = [
                 variance_inflation_factor(matrice_constante, i + 1)
                 for i in range(len(cols_vif))
             ]
-
             if not np.all(np.isfinite(vifs)) or max(vifs) > self.seuil_vif:
                 cols_vif.pop(int(np.argmax(vifs)))
             else:
@@ -277,10 +250,11 @@ class TukeyEtSelection(BaseEstimator, TransformerMixin):
 def split_par_site(df):
     """Laisse un site entier de côté pour tester le transfert inter-sites."""
     splits = []
+    sites = df["site"].to_numpy()
 
     for site in df["site"].dropna().unique():
-        idx_test = np.where(df["site"].to_numpy() == site)[0]
-        idx_train = np.where(df["site"].to_numpy() != site)[0]
+        idx_test = np.where(sites == site)[0]
+        idx_train = np.where(sites != site)[0]
         splits.append((f"Test_{site}", idx_train, idx_test))
 
     return splits
@@ -356,19 +330,38 @@ def grilles_hyperparametres():
     }
 
 
+def _encoder_et_filtrer(train, test, target_col):
+    """Encode la cible avec les classes présentes dans train (classes 0..K-1
+    contiguës, requis par XGBoost) et retire du test les lignes dont la classe
+    est absente de train : le modèle ne peut pas les prédire."""
+    le = LabelEncoder()
+    y_train = le.fit_transform(train[target_col].to_numpy())
+
+    connues = test[target_col].isin(le.classes_)
+    test = test[connues.to_numpy()]
+    y_test = (
+        le.transform(test[target_col].to_numpy())
+        if len(test) > 0
+        else np.array([], dtype=int)
+    )
+    return test, y_train, y_test, le
+
+
 def ajuster_modele_emboite(
     nom_modele,
     df_train,
+    df_test,
     cols_candidates,
     target_col,
     selection=True,
-    standardiser_test=False,
-    df_test=None,
 ):
-    """Sélectionne les paramètres sur les dates d'entraînement, puis ajuste le modèle."""
-    if df_test is None:
-        raise ValueError("df_test doit être fourni.")
+    """Choisit les hyperparamètres par validation croisée interne en blocs de
+    dates sur le train, puis ajuste le modèle final sur tout le train.
 
+    Renvoie un dictionnaire avec le modèle, les colonnes retenues, X_test,
+    y_test (encodé), le sous-tableau test réellement utilisé (aligné avec
+    y_test et X_test) et l'encodeur de classes.
+    """
     verifier_colonnes(df_train, cols_candidates)
     verifier_colonnes(df_test, cols_candidates)
 
@@ -377,21 +370,15 @@ def ajuster_modele_emboite(
 
     cles = list(grille.keys())
     combinaisons = (
-        [
-            dict(zip(cles, valeurs))
-            for valeurs in product(*grille.values())
-        ]
+        [dict(zip(cles, valeurs)) for valeurs in product(*grille.values())]
         if cles
         else [{}]
     )
 
     df_train_cv = df_train.reset_index(drop=True)
-    splits_internes = split_blocs_dates(
-        df_train_cv,
-        n_blocs=3,
-        tampon_jours=5,
-    )
+    splits_internes = split_blocs_dates(df_train_cv, n_blocs=3, tampon_jours=5)
 
+    colonnes_utiles = cols_candidates + [target_col]
     meilleur_score = -1.0
     meilleurs_params = combinaisons[0]
 
@@ -403,19 +390,20 @@ def ajuster_modele_emboite(
             if len(idx_train_interne) == 0 or len(idx_val_interne) == 0:
                 continue
 
-            sub_train = df_train_cv.iloc[idx_train_interne]
-            sub_val = df_train_cv.iloc[idx_val_interne]
-
-            # Les lignes avec valeurs manquantes sont retirées ici.
-            # Pour une imputation plus complète, utiliser un pipeline ajusté sur train.
-            sous_train = sub_train.dropna(
-                subset=cols_candidates + [target_col]
+            sous_train = df_train_cv.iloc[idx_train_interne].dropna(
+                subset=colonnes_utiles
             )
-            sous_val = sub_val.dropna(
-                subset=cols_candidates + [target_col]
+            sous_val = df_train_cv.iloc[idx_val_interne].dropna(
+                subset=colonnes_utiles
             )
 
             if sous_train.empty or sous_val.empty:
+                continue
+
+            sous_val, y_tr, y_va, _ = _encoder_et_filtrer(
+                sous_train, sous_val, target_col
+            )
+            if sous_val.empty or len(np.unique(y_tr)) < 2:
                 continue
 
             prep = TukeyEtSelection(
@@ -425,11 +413,7 @@ def ajuster_modele_emboite(
                     sous_train["y_multi"].to_numpy(),
                 ),
             )
-
-            X_train = prep.fit_transform(
-                sous_train[cols_candidates],
-                sous_train[target_col].to_numpy(),
-            )
+            X_train = prep.fit_transform(sous_train[cols_candidates], y_tr)
             X_val = prep.transform(sous_val[cols_candidates])
 
             if besoin_scaler:
@@ -437,14 +421,11 @@ def ajuster_modele_emboite(
                 X_train = scaler.fit_transform(X_train)
                 X_val = scaler.transform(X_val)
 
-            clf = base_clf._class_(
-                *{*base_clf.get_params(), **params}
-            )
-            clf.fit(X_train, sous_train[target_col].to_numpy())
-            predictions = clf.predict(X_val)
+            clf = base_clf.__class__(**{**base_clf.get_params(), **params})
+            clf.fit(X_train, y_tr)
 
-            y_true_interne.extend(sous_val[target_col].to_numpy())
-            y_pred_interne.extend(predictions)
+            y_true_interne.extend(y_va)
+            y_pred_interne.extend(clf.predict(X_val))
 
         if y_true_interne:
             score = f1_score(
@@ -460,16 +441,21 @@ def ajuster_modele_emboite(
             meilleur_score = score
             meilleurs_params = params
 
-    train_final = df_train.dropna(
-        subset=cols_candidates + [target_col]
-    )
-    test_final = df_test.dropna(
-        subset=cols_candidates + [target_col]
-    )
+    # Ajustement final sur tout le train.
+    train_final = df_train.dropna(subset=colonnes_utiles)
+    test_final = df_test.dropna(subset=colonnes_utiles)
 
     if train_final.empty or test_final.empty:
         raise ValueError(
             "Aucune ligne exploitable après suppression des valeurs manquantes."
+        )
+
+    test_final, y_train_final, y_test_final, le = _encoder_et_filtrer(
+        train_final, test_final, target_col
+    )
+    if test_final.empty:
+        raise ValueError(
+            "Aucune classe du test n'est présente dans le train."
         )
 
     prep_final = TukeyEtSelection(
@@ -479,35 +465,30 @@ def ajuster_modele_emboite(
             train_final["y_multi"].to_numpy(),
         ),
     )
-
     X_train_final = prep_final.fit_transform(
-        train_final[cols_candidates],
-        train_final[target_col].to_numpy(),
+        train_final[cols_candidates], y_train_final
     )
-    X_test_final = prep_final.transform(
-        test_final[cols_candidates]
-    )
+    X_test_final = prep_final.transform(test_final[cols_candidates])
 
     if besoin_scaler:
         scaler_final = StandardScaler()
         X_train_final = scaler_final.fit_transform(X_train_final)
         X_test_final = scaler_final.transform(X_test_final)
 
-    clf_final = base_clf._class_(
-        *{*base_clf.get_params(), **meilleurs_params}
+    clf_final = base_clf.__class__(
+        **{**base_clf.get_params(), **meilleurs_params}
     )
-    clf_final.fit(
-        X_train_final,
-        train_final[target_col].to_numpy(),
-    )
+    clf_final.fit(X_train_final, y_train_final)
 
-    return (
-        clf_final,
-        prep_final.selected_cols_,
-        X_test_final,
-        meilleurs_params,
-        test_final[target_col].to_numpy(),
-    )
+    return {
+        "modele": clf_final,
+        "colonnes_retenues": prep_final.selected_cols_,
+        "X_test": X_test_final,
+        "y_test": y_test_final,
+        "df_test": test_final,
+        "params": meilleurs_params,
+        "encodeur": le,
+    }
 
 
 def block_bootstrap_ic(
@@ -518,7 +499,11 @@ def block_bootstrap_ic(
     taille_bloc=7,
     n_boot=1000,
 ):
-    """Calcule un intervalle bootstrap en rééchantillonnant par blocs de séries."""
+    """Intervalle bootstrap à 95 % par blocs consécutifs au sein de chaque série.
+
+    df_test, y_true et y_pred doivent être alignés ligne à ligne et triés par
+    serie_id puis date (utiliser resultat["df_test"] de ajuster_modele_emboite).
+    """
     rng = np.random.default_rng(RANDOM_STATE)
     scores = []
 
@@ -530,8 +515,9 @@ def block_bootstrap_ic(
             "df_test, y_true et y_pred doivent avoir la même longueur."
         )
 
+    serie_ids = df_test["serie_id"].to_numpy()
     series_indices = [
-        np.where(df_test["serie_id"].to_numpy() == serie)[0]
+        np.where(serie_ids == serie)[0]
         for serie in df_test["serie_id"].dropna().unique()
     ]
 
@@ -540,7 +526,6 @@ def block_bootstrap_ic(
 
         for idx_serie in series_indices:
             n_serie = len(idx_serie)
-
             if n_serie == 0:
                 continue
 
@@ -555,20 +540,14 @@ def block_bootstrap_ic(
                 for i in range(n_serie - taille_bloc + 1)
             ]
             n_tirages = int(np.ceil(n_serie / taille_bloc))
-            choisis = rng.choice(
-                len(blocs),
-                size=n_tirages,
-                replace=True,
-            )
-            indices_tires = np.concatenate(
-                [blocs[i] for i in choisis]
-            )[:n_serie]
+            choisis = rng.choice(len(blocs), size=n_tirages, replace=True)
+            indices_tires = np.concatenate([blocs[i] for i in choisis])[
+                :n_serie
+            ]
             boot_idx.extend(indices_tires)
 
         if boot_idx:
-            scores.append(
-                metric_fn(y_true[boot_idx], y_pred[boot_idx])
-            )
+            scores.append(metric_fn(y_true[boot_idx], y_pred[boot_idx]))
 
     if not scores:
         return np.nan, np.nan
