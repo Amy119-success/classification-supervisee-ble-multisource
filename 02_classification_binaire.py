@@ -3,7 +3,7 @@ import pandas as pd
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score, roc_auc_score
 
 from utils_pipeline import (
-    charger_donnees, CANDIDATES_28, JEU_ROBUSTE, FAMILLES,
+    charger_donnees, CANDIDATES_27, JEU_ROBUSTE, FAMILLES,
     split_par_site, split_blocs_dates, ajuster_modele_emboite, block_bootstrap_ic
 )
 
@@ -81,12 +81,12 @@ if __name__ == "__main__":
     df, le_bin, _ = charger_donnees("data/base_ble.csv")
     print("Encodage binaire :", dict(enumerate(le_bin.classes_)))
 
-    res_glob = evaluer_configuration_binaire(df, CANDIDATES_28, schema="blocs", selection=True)
+    res_glob = evaluer_configuration_binaire(df, CANDIDATES_27, schema="blocs", selection=True)
     print("\n=== [BINAIRE] CONFIGURATION 1 : MODÈLE GLOBAL (Blocs de dates, Jeu principal) ===")
     print(res_glob.to_string(index=False))
     res_glob.to_csv("resultats/02_binaire_global.csv", index=False)
 
-    res_trans = evaluer_configuration_binaire(df, CANDIDATES_28, schema="site", selection=True)
+    res_trans = evaluer_configuration_binaire(df, CANDIDATES_27, schema="site", selection=True)
     print("\n=== [BINAIRE] CONFIGURATION 4 : TRANSFERT INTER-SITES (Jeu principal) ===")
     print(res_trans.to_string(index=False))
     res_trans.to_csv("resultats/02_binaire_transfert_principal.csv", index=False)
