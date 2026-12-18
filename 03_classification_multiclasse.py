@@ -4,7 +4,7 @@ from sklearn.tree import DecisionTreeClassifier
 from sklearn.metrics import accuracy_score, f1_score, recall_score, confusion_matrix
 
 from utils_pipeline import (
-    charger_donnees, CANDIDATES_28, FAMILLES,
+    charger_donnees, CANDIDATES_27, FAMILLES,
     split_par_site, split_blocs_dates, ajuster_modele_emboite, block_bootstrap_ic, RANDOM_STATE
 )
 
@@ -82,12 +82,12 @@ if __name__ == "__main__":
     df, _, le_multi = charger_donnees("data/base_ble.csv")
     print("Classes multiclasses :", dict(enumerate(le_multi.classes_)))
 
-    res_glob, _ = evaluer_configuration_multiclasse(df, le_multi, CANDIDATES_28, schema="blocs", selection=True)
+    res_glob, _ = evaluer_configuration_multiclasse(df, le_multi, CANDIDATES_27, schema="blocs", selection=True)
     print("\n=== [MULTICLASSE] CONFIGURATION 1 : MODÈLE GLOBAL (Blocs de dates, Jeu principal) ===")
     print(res_glob.to_string(index=False))
     res_glob.to_csv("resultats/03_multiclasse_global.csv", index=False)
 
-    res_trans, cm_trans = evaluer_configuration_multiclasse(df, le_multi, CANDIDATES_28, schema="site", selection=True)
+    res_trans, cm_trans = evaluer_configuration_multiclasse(df, le_multi, CANDIDATES_27, schema="site", selection=True)
     print("\n=== [MULTICLASSE] CONFIGURATION 4 : TRANSFERT INTER-SITES (Jeu principal) ===")
     print(res_trans.to_string(index=False))
     res_trans.to_csv("resultats/03_multiclasse_transfert_principal.csv", index=False)
